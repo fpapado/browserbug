@@ -12,6 +12,7 @@
  *   "E409" code, but pnpm 12 reports "ERR_PNPM_FAILED_TO_PUBLISH".
  */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -47,12 +48,20 @@ let failed = false;
 // The plan is sorted topologically. Stop at the first failure, so that a staged
 // package never depends on a version that failed to stage.
 for (const { name, version, access, tag, tarball } of plan.flat()) {
+  const tarballPath = path.resolve(packDir, tarball.path);
+  // npm's SHASUM is the SHA-1 of the tarball. Calculate it from the tarball that
+  // we built, so that it can be compared with what is staged on npm, also when
+  // this run is not the one that staged it.
+  const shasum = createHash('sha1')
+    .update(readFileSync(tarballPath))
+    .digest('hex');
+
   const { status, stdout, stderr } = spawnSync(
     'pnpm',
     [
       'stage',
       'publish',
-      path.resolve(packDir, tarball.path),
+      tarballPath,
       '--json',
       '--no-git-checks',
       '--access',
@@ -66,15 +75,22 @@ for (const { name, version, access, tag, tarball } of plan.flat()) {
   process.stderr.write(stderr);
 
   if (status === 0) {
-    const { stageId, shasum } = JSON.parse(stdout)[name];
+    const { stageId } = JSON.parse(stdout)[name];
     console.log(`Staged ${name}@${version} (${stageId})`);
     rows.push([`${name}@${version}`, 'staged', stageId, shasum]);
   } else if (ALREADY_DONE.test(stdout)) {
-    console.log(`Skipped ${name}@${version}: already staged or published`);
-    rows.push([`${name}@${version}`, 'already staged or published', '', '']);
+    console.log(
+      `Skipped ${name}@${version}: already staged or published (built ${shasum})`,
+    );
+    rows.push([
+      `${name}@${version}`,
+      'already staged or published',
+      '',
+      shasum,
+    ]);
   } else {
     console.error(`Failed to stage ${name}@${version}\n${stdout}`);
-    rows.push([`${name}@${version}`, '**failed**', '', '']);
+    rows.push([`${name}@${version}`, '**failed**', '', shasum]);
     failed = true;
     break;
   }
@@ -84,13 +100,13 @@ if (process.env.GITHUB_STEP_SUMMARY) {
   appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,
     [
-      '| Package | Result | Stage id | SHASUM |',
+      '| Package | Result | Stage id | SHASUM of the built tarball |',
       '| --- | --- | --- | --- |',
       ...rows.map((row) => `| ${row.join(' | ')} |`),
       '',
       failed
         ? 'Do not approve anything until a re-run of this workflow succeeds.'
-        : 'Review, then approve one at a time, in this order, with `pnpm stage approve <stage-id>`. See CONTRIBUTING.md.',
+        : 'Check that each SHASUM matches the one on npm. Review, then approve one at a time, in this order, with `pnpm stage approve <stage-id>`. See CONTRIBUTING.md.',
       '',
     ].join('\n'),
   );

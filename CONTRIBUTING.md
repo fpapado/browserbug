@@ -200,6 +200,11 @@ Hexagons are the steps that a maintainer does.
    pnpm stage download <stage-id>
    ```
 
+   For a version that was already staged, the summary has no stage id, but shows
+   the SHASUM of the tarball that this run built. If it differs from the one on
+   npm, do not approve it: something else staged that version, or `main` has
+   changed since. Reject it, and re-run the workflow to stage it again.
+
 1. Approve the packages one at a time, in the order of the summary, which lists
    dependencies before their dependents. If one fails, stop there:
 
